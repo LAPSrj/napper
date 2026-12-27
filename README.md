@@ -24,12 +24,14 @@ doesn't need to know which one is in use.
 ## Install
 
 ```bash
-npm install mcp-napper
+npm install https://github.com/LAPSrj/napper/releases/download/v1.0.0/napper-1.0.0.tgz
 ```
 
-The npm package is called `mcp-napper`, because `napper` belongs to another
-package. It has a binary for each system, and nothing runs during the install:
-`node_modules/mcp-napper/bin/<system>/napper`, with `.exe` on Windows. The folder
+`bun add` takes the same address. Use the address and not the name, because
+`napper` on the npm registry is a different package.
+
+The package has a binary for each system, and nothing runs during the install:
+`node_modules/napper/bin/<system>/napper`, with `.exe` on Windows. The folder
 name is Node's `process.platform` and `process.arch`:
 
 | Folder in `bin/` | System | Tested |
