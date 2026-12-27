@@ -22,7 +22,7 @@ if (version !== cargoVersion) {
 
 // Rust puts source paths into the binary for its error messages. Leave out the
 // folders of whoever builds it.
-const remap = [[root, "mcp-napper"], [process.env.CARGO_HOME ?? join(homedir(), ".cargo"), "cargo"], [homedir(), "home"]];
+const remap = [[root, "napper"], [process.env.CARGO_HOME ?? join(homedir(), ".cargo"), "cargo"], [homedir(), "home"]];
 const env = { ...process.env, RUSTFLAGS: remap.map(([from, to]) => `--remap-path-prefix=${from}=${to}`).join(" ") };
 
 rmSync(join(root, "bin"), { recursive: true, force: true });
@@ -30,7 +30,7 @@ for (const [platform, target] of Object.entries(TARGETS)) {
   const cargo = ["cargo", "zigbuild", "--release", "--locked", "--target", target];
   const { exitCode } = Bun.spawnSync(cargo, { cwd: root, env, stdio: ["ignore", "inherit", "inherit"] });
   if (exitCode !== 0) process.exit(exitCode || 1);
-  const name = platform.startsWith("win32") ? "mcp-napper.exe" : "mcp-napper";
+  const name = platform.startsWith("win32") ? "napper.exe" : "napper";
   const out = join(root, "bin", platform);
   mkdirSync(out, { recursive: true });
   copyFileSync(join(root, "target", target, "release", name), join(out, name));

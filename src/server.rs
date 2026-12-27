@@ -99,7 +99,7 @@ impl Server {
         if !manifest.watch.is_empty() {
             match sys::Watcher::new(poll.registry(), WATCH, &stdin) {
                 Ok(w) => watch = Some(Watch::new(w, manifest.watch.clone())),
-                Err(e) => eprintln!("mcp-napper: can't watch for tool changes: {e}"),
+                Err(e) => eprintln!("napper: can't watch for tool changes: {e}"),
             }
         }
         Ok(Server {
@@ -563,7 +563,7 @@ impl Server {
 }
 
 fn keep_tools(error: &str) {
-    eprintln!("mcp-napper: kept the current tools, because reading the manifest again failed: {error}");
+    eprintln!("napper: kept the current tools, because reading the manifest again failed: {error}");
 }
 
 impl Reload {

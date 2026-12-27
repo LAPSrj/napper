@@ -1,4 +1,4 @@
-# mcp-napper
+# napper
 
 A small MCP stdio server that stands in for a bigger one. It answers the
 handshake and the tool list from a manifest, and starts the real program only
@@ -9,9 +9,9 @@ it can be written in any language.
 
 ## How it works
 
-1. The client starts `mcp-napper` in place of the server.
-2. `mcp-napper` reads the manifest, and answers `initialize`,
-   `server/discover` and `tools/list` from it.
+1. The client starts `napper` in place of the server.
+2. `napper` reads the manifest, and answers `initialize`, `server/discover` and
+   `tools/list` from it.
 3. For a tool call, it starts the command the manifest names, writes the call to
    its input as one line of JSON, and returns the line the command prints.
 4. The process stays for a short time in case another call follows, and then
@@ -21,21 +21,16 @@ It supports the MCP revisions with a handshake (2024-11-05 to 2025-11-25) and
 the stateless 2026-07-28 revision, and the client picks. The program behind it
 doesn't need to know which one is in use.
 
-## Install and build
+## Install
 
 ```bash
-cargo build --release
+npm install mcp-napper
 ```
 
-The binary is `target/release/mcp-napper`.
-
-To build it for every system from Linux, install
-[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild), Zig and Bun, add
-the Rust targets listed in `scripts/build.ts`, and run:
-
-```bash
-bun run build
-```
+The npm package is called `mcp-napper`, because `napper` belongs to another
+package. It has a binary for each system, and nothing runs during the install:
+`node_modules/mcp-napper/bin/<system>/napper`, with `.exe` on Windows. The folder
+name is Node's `process.platform` and `process.arch`:
 
 | Folder in `bin/` | System | Tested |
 |---|---|---|
@@ -46,6 +41,22 @@ bun run build
 | `darwin-arm64` | macOS on Apple Silicon | not yet |
 | `darwin-x64` | macOS on Intel | not yet |
 
+## Build
+
+```bash
+cargo build --release
+```
+
+The binary is `target/release/napper`.
+
+To build it for every system from Linux, install
+[cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild), Zig and Bun, add
+the Rust targets listed in `scripts/build.ts`, and run:
+
+```bash
+bun run build
+```
+
 ## Add to an MCP client
 
 With a manifest file:
@@ -54,7 +65,7 @@ With a manifest file:
 {
   "mcpServers": {
     "example": {
-      "command": "/path/to/mcp-napper",
+      "command": "/path/to/napper",
       "args": ["/path/to/example-mcp/dist/manifest.json"]
     }
   }
@@ -68,7 +79,7 @@ environment or configuration:
 {
   "mcpServers": {
     "example": {
-      "command": "/path/to/mcp-napper",
+      "command": "/path/to/napper",
       "args": ["--", "node", "/path/to/example-mcp/dist/cli.js", "manifest"]
     }
   }
@@ -160,7 +171,7 @@ A server whose tools depend on its configuration lists what to watch:
   can trigger an update by writing to a watched file.
 - **The path doesn't have to exist yet.**
 
-After a change, `mcp-napper` waits 0.2 to 2.2 seconds and reads the manifest
+After a change, `napper` waits 0.2 to 2.2 seconds and reads the manifest
 again. The time is random, because every session notices the change at the same
 moment and they would otherwise all start a process at once. If the new manifest
 is different, the processes kept from before are replaced, and running calls
@@ -178,7 +189,7 @@ Nothing runs between changes: the operating system reports them.
   status and the last 2000 bytes of its stderr. Other calls aren't affected.
 - When the client closes the input or sends a signal, every process is stopped,
   including calls that aren't cancellable.
-- When `mcp-napper` itself is killed, Linux and Windows end the processes it
+- When `napper` itself is killed, Linux and Windows end the processes it
   started. On macOS, a process ends when it next reads its input.
 - A process that moves itself out of its process group on Linux and macOS isn't
   tracked, so it isn't stopped.

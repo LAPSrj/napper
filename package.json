@@ -11,7 +11,7 @@
   "license": "PolyForm-Strict-1.0.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/LAPSrj/mcp-napper.git"
+    "url": "git+https://github.com/LAPSrj/napper.git"
   },
   "files": [
     "bin"

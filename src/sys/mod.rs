@@ -15,6 +15,6 @@ pub use windows::*;
 /// watched too.
 fn report_unwatched(path: &std::path::Path, error: std::io::Error) {
     if error.kind() != std::io::ErrorKind::NotFound {
-        eprintln!("mcp-napper: can't watch {}: {error}", path.display());
+        eprintln!("napper: can't watch {}: {error}", path.display());
     }
 }

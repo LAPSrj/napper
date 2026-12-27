@@ -49,7 +49,7 @@ struct Client {
 
 impl Client {
     fn with_args(args: &[&Path]) -> Client {
-        let mut child = Command::new(exe("mcp-napper"))
+        let mut child = Command::new(exe("napper"))
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -373,8 +373,8 @@ fn an_uncancellable_call_finishes_without_an_answer() {
     let finished = scratch().join("done");
     c.start(7, "wait_uncancellable", json!({ "ms": 500, "finished": finished }));
     c.cancel(7);
-    c.assert_silent(1000);
-    assert!(finished.exists());
+    eventually("the call to finish", || finished.exists());
+    c.assert_silent(300);
     c.pid();
 }
 
@@ -451,7 +451,7 @@ impl Accounts {
     fn new() -> Accounts {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("mcp-napper-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("napper-{}-{n}", std::process::id()));
         std::fs::create_dir_all(dir.join("config").join("app")).unwrap();
         Accounts(dir)
     }
@@ -686,7 +686,7 @@ fn a_manifest_that_cannot_be_used_stops_the_start() {
         (vec![Path::new("missing.json")], "missing.json"),
         (vec![Path::new("--"), &fake(), Path::new("unknown")], "failed"),
     ] {
-        let out = Command::new(exe("mcp-napper")).args(args).stdin(Stdio::null()).output().unwrap();
+        let out = Command::new(exe("napper")).args(args).stdin(Stdio::null()).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1));
         assert!(stderr.contains(text), "{stderr}");

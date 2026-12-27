@@ -10,8 +10,8 @@ use std::process::exit;
 
 const USAGE: &str = "\
 Usage:
-  mcp-napper <manifest.json>         serve the tools listed in a file
-  mcp-napper -- <command> [args...]  serve the tools listed in a command's output";
+  napper <manifest.json>         serve the tools listed in a file
+  napper -- <command> [args...]  serve the tools listed in a command's output";
 
 fn main() {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -40,7 +40,7 @@ fn main() {
         .and_then(|m| server::Server::new(source, m, client_pid).map_err(|e| e.to_string()))
         .and_then(|mut s| s.run().map_err(|e| e.to_string()));
     if let Err(e) = result {
-        eprintln!("mcp-napper: {e}");
+        eprintln!("napper: {e}");
         exit(1);
     }
 }

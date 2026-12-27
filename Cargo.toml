@@ -1,5 +1,5 @@
 [package]
-name = "mcp-napper"
+name = "napper"
 version = "1.0.0"
 edition = "2021"
 description = "A small MCP stdio server that starts another program only while a tool call runs"

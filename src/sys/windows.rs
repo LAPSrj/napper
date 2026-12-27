@@ -267,7 +267,7 @@ pub struct Process {
 /// child's end, which works like any other pipe.
 fn pipe() -> io::Result<(NamedPipe, File)> {
     static COUNT: AtomicU32 = AtomicU32::new(0);
-    let name = format!(r"\\.\pipe\mcp-napper-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let name = format!(r"\\.\pipe\napper-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
     let wide: Vec<u16> = OsStr::new(&name).encode_wide().chain([0]).collect();
     let mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED;
     let ours = unsafe {

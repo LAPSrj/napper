@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "example": {
-      "command": "/path/to/mcp-napper",
+      "command": "/path/to/napper",
       "args": [
         "/path/to/example-mcp/dist/manifest.json"
       ]
