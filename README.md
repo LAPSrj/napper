@@ -24,7 +24,7 @@ doesn't need to know which one is in use.
 ## Install
 
 ```bash
-npm install https://github.com/LAPSrj/napper/releases/download/v1.0.0/napper-1.0.0.tgz
+npm install https://github.com/LAPSrj/napper/releases/download/v1.1.0/napper-1.1.0.tgz
 ```
 
 `bun add` takes the same address. Use the address and not the name, because
@@ -132,8 +132,10 @@ Both are read when the client starts the server, and again when something in
 
 A command without a slash is looked up in `PATH`. `${dir}` is the folder the
 manifest file is in. It works in `run` and `watch`, and only in a file. A
-manifest command prints full paths. A field that isn't in this table
-is an error, so that a misspelled one doesn't go unnoticed.
+manifest command prints full paths. `${system}` is this system's name, as in the
+table under [Install](#install), so a server can have a program for each system
+and a slower one after it for the systems without one. A field that isn't in
+this table is an error, so that a misspelled one doesn't go unnoticed.
 
 ## The command behind it
 

@@ -11,6 +11,17 @@ use std::time::Duration;
 pub const CLIENT_PID_VAR: &str = "MCP_CLIENT_PID";
 
 const DIR_VAR: &str = "${dir}";
+const SYSTEM_VAR: &str = "${system}";
+
+/// This system, named like Node's process.platform and process.arch.
+const SYSTEM: &str = match (cfg!(windows), cfg!(target_os = "macos"), cfg!(target_arch = "aarch64")) {
+    (true, _, true) => "win32-arm64",
+    (true, _, false) => "win32-x64",
+    (_, true, true) => "darwin-arm64",
+    (_, true, false) => "darwin-x64",
+    (_, _, true) => "linux-arm64",
+    (_, _, false) => "linux-x64",
+};
 const DEFAULT_KEEP_ALIVE_MS: u64 = 10_000;
 const DEFAULT_MAX_PROCESSES: usize = 8;
 
@@ -120,6 +131,7 @@ impl Manifest {
             return Err(format!("manifestVersion {} is not supported (expected 1)", raw.manifest_version));
         }
         let expand = |s: &mut String| {
+            *s = s.replace(SYSTEM_VAR, SYSTEM);
             if s.contains(DIR_VAR) {
                 let dir = dir.ok_or("${dir} works only in a manifest file; a manifest command has to print full paths")?;
                 *s = s.replace(DIR_VAR, dir);
@@ -248,6 +260,15 @@ mod tests {
         assert_eq!(m.tools[0].run[0].command, "/d/x");
         assert!(Rc::ptr_eq(&m.tools[0].run, &m.tools[1].run));
         assert_eq!(m.tools[2].run[0].command, "y");
+    }
+
+    #[test]
+    fn a_command_can_depend_on_the_system() {
+        let run = r#""tools":[{"definition":{"name":"a"},"run":[{"command":"${dir}/${system}/x"}]}]"#;
+        let command = &parse(run).unwrap().tools[0].run[0].command;
+        let known = ["linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64", "win32-x64", "win32-arm64"];
+        assert!(known.iter().any(|s| *command == format!("/d/{s}/x")), "{command}");
+        assert!(Manifest::parse(r#"{"manifestVersion":1,"serverInfo":{},"run":[{"command":"/${system}"}],"tools":[]}"#, None).is_ok());
     }
 
     #[test]
