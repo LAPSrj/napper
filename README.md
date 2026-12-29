@@ -24,14 +24,14 @@ doesn't need to know which one is in use.
 ## Install
 
 ```bash
-npm install https://github.com/LAPSrj/napper/releases/download/v1.1.0/napper-1.1.0.tgz
+npm install @lapsrj/napper
 ```
 
-`bun add` takes the same address. Use the address and not the name, because
-`napper` on the npm registry is a different package.
+The package called `napper`, without the scope, is a different one. The binaries
+are also on [GitHub Releases](https://github.com/LAPSrj/napper/releases).
 
 The package has a binary for each system, and nothing runs during the install:
-`node_modules/napper/bin/<system>/napper`, with `.exe` on Windows. The folder
+`node_modules/@lapsrj/napper/bin/<system>/napper`, with `.exe` on Windows. The folder
 name is Node's `process.platform` and `process.arch`:
 
 | Folder in `bin/` | System | Tested |
