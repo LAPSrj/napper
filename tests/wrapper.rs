@@ -397,6 +397,129 @@ fn a_cancel_for_an_unknown_call_is_ignored() {
     c.pid();
 }
 
+// --- concurrent processes and holding ---
+
+fn concurrent(mut extra: Value) -> Client {
+    extra["concurrent"] = json!(true);
+    Client::with_args(&[&manifest_file(json!([{ "command": fake(), "args": ["call-many"] }]), extra)])
+}
+
+#[test]
+fn a_concurrent_process_gets_every_call_at_once() {
+    let mut c = concurrent(json!({ "maxProcesses": 1 }));
+    let dir = scratch();
+    let files: Vec<PathBuf> = (0..6).map(|i| dir.join(i.to_string())).collect();
+    let start = Instant::now();
+    for (i, f) in files.iter().enumerate() {
+        c.start(format!("call {i}"), "wait", json!({ "ms": 1600 - 200 * i, "started": f }));
+    }
+    let ids: Vec<String> = (0..6).map(|_| c.next()["id"].as_str().unwrap().to_string()).collect();
+    assert!(start.elapsed() < Duration::from_millis(3000), "{:?}", start.elapsed());
+    assert_eq!(ids, ["call 5", "call 4", "call 3", "call 2", "call 1", "call 0"]);
+    let pids: Vec<u64> = files.iter().map(|f| pid_from(f)).collect();
+    assert!(pids.iter().all(|p| *p == pids[0]), "{pids:?}");
+    assert_eq!(c.pid(), pids[0]);
+}
+
+#[test]
+fn cancelling_a_concurrent_call_leaves_the_others() {
+    let mut c = concurrent(json!({}));
+    let dir = scratch();
+    let (started, finished) = (dir.join("started"), dir.join("finished"));
+    c.start("a", "wait", json!({ "ms": 60000, "started": started, "finished": finished }));
+    c.start("b", "wait", json!({ "ms": 1500 }));
+    let pid = pid_from(&started);
+    c.cancel("a");
+    assert_eq!(pid_from(&finished), 1);
+    assert_eq!(c.next()["id"], "b");
+    c.assert_silent(200);
+    assert_eq!(c.pid(), pid);
+}
+
+#[test]
+fn a_concurrent_call_that_cannot_be_cancelled_is_not_told() {
+    let mut c = concurrent(json!({}));
+    let finished = scratch().join("finished");
+    c.start(1, "wait_uncancellable", json!({ "ms": 400, "finished": finished }));
+    c.cancel(1);
+    assert_eq!(pid_from(&finished), 0);
+    c.assert_silent(200);
+}
+
+#[test]
+fn a_crash_fails_every_call_of_a_concurrent_process() {
+    let mut c = concurrent(json!({}));
+    let before = c.pid();
+    c.start("a", "wait", json!({ "ms": 60000 }));
+    c.start("b", "crash", json!({}));
+    let mut ids: Vec<Value> = Vec::new();
+    for _ in 0..2 {
+        let mut m = c.next();
+        assert!(m["result"]["content"][0]["text"].as_str().unwrap().contains("its process ended (exit"), "{m}");
+        ids.push(m["id"].take());
+    }
+    assert_eq!(ids, ["a", "b"]);
+    assert_ne!(c.pid(), before);
+}
+
+#[test]
+fn an_answer_to_no_call_is_stray_output() {
+    let mut c = concurrent(json!({}));
+    c.start(1, "noise", json!({}));
+    assert_eq!(c.next()["id"], 1);
+    c.assert_silent(200);
+}
+
+#[test]
+fn a_concurrent_process_stops_when_it_is_idle() {
+    let mut c = concurrent(json!({ "keepAliveMs": 300 }));
+    let pid = c.pid();
+    assert!(is_running(pid));
+    eventually("the process to stop", || !is_running(pid));
+}
+
+#[test]
+fn a_process_stays_while_it_holds() {
+    for concurrent_too in [false, true] {
+        let extra = json!({ "keepAliveMs": 200 });
+        let mut c = if concurrent_too { concurrent(extra) } else { Client::new(extra) };
+        let pid = c.pid();
+        c.call("hold", json!({}));
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(is_running(pid));
+        assert_eq!(c.pid(), pid);
+        c.call("release", json!({}));
+        eventually("the process to stop", || !is_running(pid));
+    }
+}
+
+#[test]
+fn a_concurrent_call_does_not_wait_for_the_limit() {
+    let run = json!([{ "command": fake(), "args": ["call"] }]);
+    let path = manifest_file(run, json!({ "maxProcesses": 1 }));
+    let mut m: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let echo = &mut m["tools"][0];
+    echo["concurrent"] = json!(true);
+    echo["run"] = json!([{ "command": fake(), "args": ["call-many"] }]);
+    std::fs::write(&path, m.to_string()).unwrap();
+    let mut c = Client::with_args(&[&path]);
+    c.start("slow", "wait", json!({ "ms": 1500 }));
+    c.start("waiting", "wait", json!({ "ms": 0 }));
+    c.start("echo", "echo", json!({}));
+    let ids: Vec<Value> = (0..3).map(|_| c.next()["id"].take()).collect();
+    assert_eq!(ids, ["echo", "slow", "waiting"]);
+}
+
+#[test]
+fn closing_the_input_stops_a_process_that_holds() {
+    let mut c = concurrent(json!({}));
+    let pid = c.pid();
+    c.call("hold", json!({}));
+    c.stdin = None;
+    assert!(c.wait_for_exit().success());
+    eventually("the process to stop", || !is_running(pid));
+}
+
 // --- the end of a session ---
 
 fn with_a_running_child() -> (Client, u64) {
@@ -590,6 +713,20 @@ fn a_change_replaces_kept_processes_and_not_running_calls() {
     assert_eq!(c.next()["id"], "w");
     eventually("the old process to stop", || !is_running(before));
     c.pid();
+}
+
+#[test]
+fn a_change_leaves_a_process_that_holds_until_it_stops() {
+    let a = Accounts::new();
+    let mut c = a.client();
+    let pid = c.pid();
+    c.call("hold", json!({}));
+    a.add("tokens-work");
+    c.wait_for_change();
+    assert_eq!(c.pid(), pid);
+    c.call("release", json!({}));
+    eventually("the old process to stop", || !is_running(pid));
+    assert_ne!(c.pid(), pid);
 }
 
 #[test]

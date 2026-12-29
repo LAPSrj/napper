@@ -48,6 +48,8 @@ pub struct Tool {
     pub keep_alive: Duration,
     /// Tools with equal lists share processes.
     pub run: Rc<Vec<Run>>,
+    /// Whether one process gets every call as it arrives, with an ID.
+    pub concurrent: bool,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -69,6 +71,8 @@ struct RawManifest {
     keep_alive_ms: Option<u64>,
     max_processes: Option<usize>,
     #[serde(default)]
+    concurrent: bool,
+    #[serde(default)]
     watch: Vec<String>,
     tools: Vec<RawTool>,
 }
@@ -81,6 +85,7 @@ struct RawTool {
     cancellable: bool,
     run: Option<Vec<Run>>,
     keep_alive_ms: Option<u64>,
+    concurrent: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -160,6 +165,7 @@ impl Manifest {
                 cancellable: t.cancellable,
                 keep_alive: Duration::from_millis(t.keep_alive_ms.or(raw.keep_alive_ms).unwrap_or(DEFAULT_KEEP_ALIVE_MS)),
                 run,
+                concurrent: t.concurrent.unwrap_or(raw.concurrent),
             }));
         }
         let mut watch = Vec::new();

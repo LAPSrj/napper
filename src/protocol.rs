@@ -208,6 +208,24 @@ pub fn is_tool_result(line: &str) -> bool {
     serde_json::from_str::<ToolResult>(line).is_ok()
 }
 
+/// The line a process prints to stay running between calls, or to stop that.
+pub fn hold(line: &str) -> Option<bool> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Hold {
+        hold: bool,
+    }
+    serde_json::from_str::<Hold>(line).ok().map(|h| h.hold)
+}
+
+/// A line from a process that runs calls at the same time.
+#[derive(Deserialize)]
+pub struct Answer<'a> {
+    pub id: u64,
+    #[serde(borrow)]
+    pub result: &'a RawValue,
+}
+
 pub fn quote(s: &str) -> String {
     serde_json::Value::from(s).to_string()
 }

@@ -47,6 +47,7 @@ pub struct Server {
     output: Outgoing,
     workers: Vec<Option<Worker>>,
     queue: VecDeque<Call>,
+    next_key: u64,
 }
 
 /// The manifest command, running again.
@@ -61,6 +62,8 @@ struct Reload {
 
 struct Call {
     id: String,
+    /// The ID a concurrent process gets, because a client's can be text.
+    key: u64,
     stateless: bool,
     tool: Rc<Tool>,
     request: Vec<u8>,
@@ -69,8 +72,18 @@ struct Call {
 
 struct Worker {
     run: Rc<Vec<Run>>,
-    /// Started before the tools changed, so it's not used for another call.
+    concurrent: bool,
+    /// Started before the tools changed. It gets another call only while it holds.
     outdated: bool,
+    /// The process asked to stay, because it has something open.
+    hold: bool,
+    /// The calls it's running. More than one only if it's concurrent.
+    calls: Vec<Call>,
+    keep_alive: Duration,
+    /// When its last call finished or it stopped holding.
+    idle_since: Instant,
+    /// Set when it's expected to exit. It's killed after this time.
+    ending: Option<Instant>,
     process: sys::Process,
     stdin: Option<sys::PipeWriter>,
     stdout: sys::PipeReader,
@@ -78,15 +91,6 @@ struct Worker {
     outgoing: Outgoing,
     output: Lines,
     stderr_tail: Vec<u8>,
-    state: State,
-}
-
-enum State {
-    Busy(Call),
-    /// Waiting for another call until the given time.
-    Idle(Instant),
-    /// Expected to exit by the given time, and killed after it.
-    Ending(Option<Call>, Instant),
 }
 
 impl Server {
@@ -117,6 +121,7 @@ impl Server {
             output: Outgoing::default(),
             workers: Vec::new(),
             queue: VecDeque::new(),
+            next_key: 1,
         })
     }
 
@@ -233,8 +238,11 @@ impl Server {
             return self.send(&protocol::error(id, protocol::INVALID_PARAMS, &text));
         };
         let arguments = params.arguments.map_or(String::new(), |a| format!(r#","arguments":{}"#, a.get()));
-        let request = format!(r#"{{"tool":{}{arguments}}}"#, protocol::quote(&params.name)).into_bytes();
-        self.queue.push_back(Call { id: id.to_string(), stateless, tool, request, cancelled: false });
+        let key = self.next_key;
+        self.next_key += 1;
+        let id_field = if tool.concurrent { format!(r#""id":{key},"#) } else { String::new() };
+        let request = format!(r#"{{{id_field}"tool":{}{arguments}}}"#, protocol::quote(&params.name)).into_bytes();
+        self.queue.push_back(Call { id: id.to_string(), key, stateless, tool, request, cancelled: false });
         self.start_queued();
     }
 
@@ -253,12 +261,16 @@ impl Server {
         }
         for slot in 0..self.workers.len() {
             let Some(w) = &mut self.workers[slot] else { continue };
-            let (State::Busy(call) | State::Ending(Some(call), _)) = &mut w.state else { continue };
-            if call.id != id || call.cancelled {
-                continue;
-            }
+            let Some(call) = w.calls.iter_mut().find(|c| c.id == id && !c.cancelled) else { continue };
             call.cancelled = true;
-            if call.tool.cancellable {
+            if !call.tool.cancellable {
+                return;
+            }
+            if w.concurrent {
+                // It still answers, which tells when the call is over.
+                w.outgoing.push(format!(r#"{{"cancel":{}}}"#, call.key).as_bytes());
+                w.flush();
+            } else {
                 self.remove(slot);
                 self.start_queued();
             }
@@ -269,44 +281,57 @@ impl Server {
     // --- processes ---
 
     fn start_queued(&mut self) {
-        while let Some(call) = self.queue.front() {
-            let run = call.tool.run.clone();
-            let slot = match self.find_idle(|w| w.run == run) {
+        let mut next = 0;
+        while let Some(call) = self.queue.get(next) {
+            let tool = call.tool.clone();
+            let slot = match self.workers.iter().position(|w| w.as_ref().is_some_and(|w| w.takes(&tool))) {
                 Some(slot) => slot,
                 None => {
-                    if self.active() >= self.manifest.max_processes {
-                        let Some(other) = self.find_idle(|_| true) else { return };
+                    if !tool.concurrent && self.active() >= self.manifest.max_processes {
+                        let Some(other) = self.find_idle(|w| !w.concurrent) else {
+                            // A concurrent call behind it can still start.
+                            next += 1;
+                            continue;
+                        };
                         self.close(other);
                     }
-                    match self.spawn(run) {
+                    match self.spawn(&tool) {
                         Ok(slot) => slot,
                         Err(e) => {
-                            let call = self.queue.pop_front().unwrap();
-                            let text = format!("{} could not start: {e}", call.tool.name);
+                            let call = self.queue.remove(next).unwrap();
+                            let text = format!("{} could not start: {e}", tool.name);
                             self.answer(&call, &protocol::tool_error(&text));
                             continue;
                         }
                     }
                 }
             };
-            let mut call = self.queue.pop_front().unwrap();
             let w = self.workers[slot].as_mut().unwrap();
+            if w.calls.is_empty() {
+                // One that was waiting can have ended without anyone noticing.
+                if w.process.has_exited() {
+                    w.expect_exit(STATUS_GRACE);
+                    continue;
+                }
+                w.stderr_tail.clear();
+            }
+            let mut call = self.queue.remove(next).unwrap();
             w.outgoing.push(&std::mem::take(&mut call.request));
-            w.state = State::Busy(call);
-            w.stderr_tail.clear();
+            w.calls.push(call);
             w.flush();
         }
     }
 
     fn active(&self) -> usize {
-        self.workers.iter().flatten().filter(|w| !matches!(w.state, State::Ending(..))).count()
+        self.workers.iter().flatten().filter(|w| w.ending.is_none() && !w.concurrent).count()
     }
 
     fn find_idle(&self, wanted: impl Fn(&Worker) -> bool) -> Option<usize> {
-        self.workers.iter().position(|w| w.as_ref().is_some_and(|w| matches!(w.state, State::Idle(_)) && wanted(w)))
+        self.workers.iter().position(|w| w.as_ref().is_some_and(|w| w.is_idle() && wanted(w)))
     }
 
-    fn spawn(&mut self, run: Rc<Vec<Run>>) -> io::Result<usize> {
+    fn spawn(&mut self, tool: &Tool) -> io::Result<usize> {
+        let run = tool.run.clone();
         let Some((program, args)) = run.iter().find_map(|r| Some((find_program(&r.command)?, &r.args))) else {
             let names: Vec<&str> = run.iter().map(|r| r.command.as_str()).collect();
             return Err(io::Error::new(ErrorKind::NotFound, format!("{} was not found", names.join(" or "))));
@@ -323,7 +348,13 @@ impl Server {
         registry.register(&mut spawned.stderr, token(2), Interest::READABLE)?;
         self.workers[slot] = Some(Worker {
             run,
+            concurrent: tool.concurrent,
             outdated: false,
+            hold: false,
+            calls: Vec::new(),
+            keep_alive: tool.keep_alive,
+            idle_since: Instant::now(),
+            ending: None,
             process: spawned.process,
             stdin: Some(spawned.stdin),
             stdout: spawned.stdout,
@@ -331,7 +362,6 @@ impl Server {
             outgoing: Outgoing::default(),
             output: Lines::default(),
             stderr_tail: Vec::new(),
-            state: State::Idle(Instant::now()),
         });
         Ok(slot)
     }
@@ -352,7 +382,7 @@ impl Server {
             self.on_output(slot, &line);
         }
         let Some(w) = &mut self.workers[slot] else { return };
-        if closed && !matches!(w.state, State::Ending(..)) {
+        if closed && w.ending.is_none() {
             w.expect_exit(STATUS_GRACE);
         }
     }
@@ -360,24 +390,34 @@ impl Server {
     fn on_output(&mut self, slot: usize, line: &[u8]) {
         let w = self.workers[slot].as_mut().unwrap();
         let line = String::from_utf8_lossy(line);
-        if !matches!(w.state, State::Busy(_)) || !protocol::is_tool_result(&line) {
-            let _ = writeln!(io::stderr(), "{line}");
+        if w.ending.is_none() {
+            if let Some(hold) = protocol::hold(&line) {
+                w.hold = hold;
+                w.idle_since = Instant::now();
+                self.close_if_done(slot);
+                return self.start_queued();
+            }
+            if let Some((call, result)) = w.finish_call(&line) {
+                w.keep_alive = call.tool.keep_alive;
+                w.idle_since = Instant::now();
+                self.answer(&call, result);
+                self.close_if_done(slot);
+                return self.start_queued();
+            }
+        }
+        let _ = writeln!(io::stderr(), "{line}");
+    }
+
+    /// Closes an idle process that nothing would use again, or that's one too many.
+    fn close_if_done(&mut self, slot: usize) {
+        let w = self.workers[slot].as_ref().unwrap();
+        if !w.is_idle() {
             return;
         }
-        let State::Busy(call) = std::mem::replace(&mut w.state, State::Idle(Instant::now())) else { unreachable!() };
-        w.state = State::Idle(Instant::now() + call.tool.keep_alive);
-        if w.outdated {
+        let spare = |o: &&Worker| o.run == w.run && o.concurrent == w.concurrent && o.is_idle();
+        let wanted = self.queue.iter().any(|c| w.takes(&c.tool));
+        if w.outdated || (!wanted && (w.keep_alive.is_zero() || self.workers.iter().flatten().filter(spare).count() > 1)) {
             self.close(slot);
-        }
-        self.answer(&call, &line);
-        self.start_queued();
-
-        let w = self.workers[slot].as_ref().unwrap();
-        if let State::Idle(until) = w.state {
-            let others = self.workers.iter().flatten().filter(|o| o.run == w.run && matches!(o.state, State::Idle(_)));
-            if until <= Instant::now() || others.count() > 1 {
-                self.close(slot);
-            }
         }
     }
 
@@ -399,10 +439,16 @@ impl Server {
 
     fn next_check(&self) -> Option<Duration> {
         let now = Instant::now();
-        let workers = self.workers.iter().flatten().map(|w| match w.state {
-            State::Busy(_) => LIVENESS_CHECK,
-            State::Idle(until) => until.saturating_duration_since(now),
-            State::Ending(..) => EXIT_CHECK,
+        let workers = self.workers.iter().flatten().filter_map(|w| {
+            if w.ending.is_some() {
+                Some(EXIT_CHECK)
+            } else if !w.calls.is_empty() {
+                Some(LIVENESS_CHECK)
+            } else if w.hold {
+                None
+            } else {
+                Some((w.idle_since + w.keep_alive).saturating_duration_since(now))
+            }
         });
         let manifest = match &self.reload {
             Some(r) if r.closed => Some(EXIT_CHECK),
@@ -415,35 +461,33 @@ impl Server {
     fn check_workers(&mut self) {
         for slot in 0..self.workers.len() {
             let Some(w) = &mut self.workers[slot] else { continue };
-            match w.state {
-                State::Idle(until) if until <= Instant::now() => self.close(slot),
-                State::Idle(_) => {}
-                State::Busy(_) => {
-                    if w.process.has_exited() {
-                        self.read_output(slot);
-                        let Some(w) = &mut self.workers[slot] else { continue };
-                        if matches!(w.state, State::Busy(_)) {
-                            w.expect_exit(STATUS_GRACE);
-                        }
+            let Some(until) = w.ending else {
+                if w.is_idle() {
+                    if w.idle_since + w.keep_alive <= Instant::now() {
+                        self.close(slot);
+                    }
+                } else if !w.calls.is_empty() && w.process.has_exited() {
+                    self.read_output(slot);
+                    if let Some(w) = self.workers[slot].as_mut().filter(|w| w.ending.is_none() && !w.calls.is_empty()) {
+                        w.expect_exit(STATUS_GRACE);
                     }
                 }
-                State::Ending(_, until) => {
-                    let exited = w.process.has_exited();
-                    if !exited && until > Instant::now() {
-                        continue;
-                    }
-                    let Some((mut w, status)) = self.remove(slot) else { continue };
-                    if let State::Ending(Some(call), _) = std::mem::replace(&mut w.state, State::Idle(Instant::now())) {
-                        let how = match status {
-                            Ok(s) if exited => format!("its process ended ({s})"),
-                            _ => "its process closed its output".to_string(),
-                        };
-                        let text = format!("{} failed: {how}.\n{}", call.tool.name, String::from_utf8_lossy(&w.stderr_tail));
-                        self.answer(&call, &protocol::tool_error(text.trim_end()));
-                    }
-                    self.start_queued();
-                }
+                continue;
+            };
+            let exited = w.process.has_exited();
+            if !exited && until > Instant::now() {
+                continue;
             }
+            let Some((w, status)) = self.remove(slot) else { continue };
+            let how = match status {
+                Ok(s) if exited => format!("its process ended ({s})"),
+                _ => "its process closed its output".to_string(),
+            };
+            for call in &w.calls {
+                let text = format!("{} failed: {how}.\n{}", call.tool.name, String::from_utf8_lossy(&w.stderr_tail));
+                self.answer(call, &protocol::tool_error(text.trim_end()));
+            }
+            self.start_queued();
         }
     }
 
@@ -521,7 +565,7 @@ impl Server {
         self.manifest = new;
         for slot in 0..self.workers.len() {
             match &mut self.workers[slot] {
-                Some(Worker { state: State::Idle(_), .. }) => self.close(slot),
+                Some(w) if w.is_idle() => self.close(slot),
                 Some(w) => w.outdated = true,
                 None => {}
             }
@@ -591,13 +635,36 @@ impl Worker {
         self.stderr_tail.drain(..extra);
     }
 
-    fn expect_exit(&mut self, within: Duration) {
-        let until = Instant::now() + within;
-        self.state = match std::mem::replace(&mut self.state, State::Idle(until)) {
-            State::Busy(call) => State::Ending(Some(call), until),
-            State::Ending(call, _) => State::Ending(call, until),
-            State::Idle(_) => State::Ending(None, until),
+    /// Whether it can get a call to this tool now.
+    fn takes(&self, tool: &Tool) -> bool {
+        self.ending.is_none()
+            && (self.concurrent || self.calls.is_empty())
+            && (self.hold || !self.outdated)
+            && self.concurrent == tool.concurrent
+            && self.run == tool.run
+    }
+
+    /// Whether it has no calls and nothing open, so it can be closed.
+    fn is_idle(&self) -> bool {
+        self.ending.is_none() && self.calls.is_empty() && !self.hold
+    }
+
+    /// The call that a line of output answers, and its result.
+    fn finish_call<'a>(&mut self, line: &'a str) -> Option<(Call, &'a str)> {
+        let (i, result) = if self.concurrent {
+            let answer: protocol::Answer = serde_json::from_str(line).ok()?;
+            (self.calls.iter().position(|c| c.key == answer.id)?, answer.result.get())
+        } else {
+            (0, line)
         };
+        if self.calls.is_empty() || !protocol::is_tool_result(result) {
+            return None;
+        }
+        Some((self.calls.remove(i), result))
+    }
+
+    fn expect_exit(&mut self, within: Duration) {
+        self.ending = Some(Instant::now() + within);
     }
 }
 

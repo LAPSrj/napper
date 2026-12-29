@@ -1,7 +1,10 @@
 //! A stand-in for a server's command, used by the tests.
 
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn main() {
@@ -14,6 +17,7 @@ fn main() {
         }
         Some("accounts") => accounts(std::path::Path::new(&args[1])),
         Some("call") => serve(),
+        Some("call-many") => serve_many(),
         Some("sleep") => std::thread::sleep(Duration::from_secs(120)),
         _ => std::process::exit(2),
     }
@@ -73,10 +77,46 @@ pub fn manifest(run: Value, extra: Value) -> String {
             tool("big", true),
             tool("meta", true),
             tool("bad_encoding", true),
+            tool("hold", true),
+            tool("release", true),
         ],
     });
     m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
     serde_json::to_string_pretty(&m).unwrap()
+}
+
+/// Runs every call as it arrives, and answers in any order.
+fn serve_many() {
+    let running: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>> = Arc::default();
+    for line in std::io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        if let Some(id) = request["cancel"].as_u64() {
+            running.lock().unwrap()[&id].store(true, Ordering::Relaxed);
+            continue;
+        }
+        let id = request["id"].as_u64().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        running.lock().unwrap().insert(id, cancelled.clone());
+        std::thread::spawn(move || {
+            let args = &request["arguments"];
+            match request["tool"].as_str().unwrap() {
+                "wait" | "wait_uncancellable" => {
+                    write_file(&args["started"], std::process::id());
+                    let end = std::time::Instant::now() + Duration::from_millis(args["ms"].as_u64().unwrap());
+                    while std::time::Instant::now() < end && !cancelled.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    write_file(&args["finished"], cancelled.load(Ordering::Relaxed) as u32);
+                }
+                "crash" => std::process::exit(7),
+                "hold" => println!("{{\"hold\":true}}"),
+                "release" => println!("{{\"hold\":false}}"),
+                "noise" => println!("{{\"id\":999999,\"result\":{{\"content\":[]}}}}"),
+                _ => {}
+            }
+            println!("{}", json!({ "id": id, "result": { "content": [], "structuredContent": { "pid": std::process::id() } } }));
+        });
+    }
 }
 
 fn serve() {
@@ -114,6 +154,8 @@ fn serve() {
                 std::process::Command::new(me).arg("sleep").spawn().unwrap();
                 std::process::exit(8);
             }
+            "hold" => println!("{{\"hold\":true}}"),
+            "release" => println!("{{\"hold\":false}}"),
             "noise" => println!("a log line\n{{\"level\":\"info\"}}"),
             "big" => {
                 let text = "x".repeat(args["size"].as_u64().unwrap() as usize);

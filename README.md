@@ -125,10 +125,11 @@ Both are read when the client starts the server, and again when something in
 | `run` | Commands that can run a call. The first one found on this computer is used. | required, here or on each tool |
 | `keepAliveMs` | How long a process waits for another call. `0` ends it after each call. | `10000` |
 | `maxProcesses` | How many processes can run at once. Further calls wait. Use `1` for a program that keeps state between calls. | `8` |
+| `concurrent` | Whether one process gets all the calls as they arrive. `maxProcesses` doesn't apply to it. See [Several calls at once](#several-calls-at-once). | `false` |
 | `watch` | Files and folders whose changes mean that the tools may have changed. See [Tool changes](#tool-changes). | none |
 | `tools[].definition` | The tool as `tools/list` returns it. | required |
 | `tools[].cancellable` | Whether a cancelled call is stopped. Leave it out for a tool that writes or sends something. | `false` |
-| `tools[].run`, `tools[].keepAliveMs` | Replace the manifest's values for this tool. | the manifest's values |
+| `tools[].run`, `tools[].keepAliveMs`, `tools[].concurrent` | Replace the manifest's values for this tool. | the manifest's values |
 
 A command without a slash is looked up in `PATH`. `${dir}` is the folder the
 manifest file is in. It works in `run` and `watch`, and only in a file. A
@@ -149,8 +150,8 @@ input closes:
 
 - **The result is an MCP tool result.** It can have several content blocks,
   images, `structuredContent` and `isError`.
-- **A process gets one call at a time.** Calls that arrive together go to
-  separate processes, and only one of them is kept afterwards.
+- **A process gets one call at a time,** unless it's `concurrent`. Calls that
+  arrive together go to separate processes, and only one of them is kept afterwards.
 - **The command checks the arguments.** `arguments` is left out when the client
   didn't send any.
 - **Lines end at `\n` only.** JSON strings can contain other line separators,
@@ -160,6 +161,35 @@ input closes:
   ID of the client. A server that used its parent's process ID to find the
   session reads this variable instead.
 - **Other output is passed to stderr,** such as a library's log messages.
+
+## Several calls at once
+
+A server that keeps something open between calls, such as a browser, can use one
+process for all of them. With `"concurrent": true`, each call has an `id`, and the
+process answers in any order:
+
+```
+< {"id":1,"tool":"screenshot","arguments":{"tab":"a"}}
+< {"id":2,"tool":"screenshot","arguments":{"tab":"b"}}
+> {"id":2,"result":{"content":[]}}
+> {"id":1,"result":{"content":[]}}
+```
+
+- **Tools with the same `run` list share the process.**
+- **A cancelled call isn't killed,** because that would end the other calls too.
+  If its tool is `cancellable`, the process gets `{"cancel":1}`. It should stop
+  the work and still answer, and the answer is dropped.
+- **When the process ends, every call it was running fails.** The next call starts
+  a new process.
+
+## Staying open
+
+Any process can print `{"hold":true}` on a line of its own to stay running after
+`keepAliveMs`, and `{"hold":false}` when it no longer needs to. `keepAliveMs`
+then starts again. A browser server would hold while a browser is open.
+
+A process that holds is also kept when the tools change, and still gets the calls
+to tools whose `run` list is the same. It stops when the client closes the input.
 
 ## Tool changes
 
