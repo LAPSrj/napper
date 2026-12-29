@@ -159,7 +159,9 @@ input closes:
 - **It should exit when its input closes.** It's killed 2 seconds later if it hasn't.
 - **It runs in the client's working folder,** and `MCP_CLIENT_PID` is the process
   ID of the client. A server that used its parent's process ID to find the
-  session reads this variable instead.
+  session reads this variable instead. When another program starts `napper` for the
+  client and stays running, it passes the client's ID as `--client-pid <pid>`, before
+  the other arguments.
 - **Other output is passed to stderr,** such as a library's log messages.
 
 ## Several calls at once

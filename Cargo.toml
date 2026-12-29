@@ -1,6 +1,6 @@
 [package]
 name = "napper"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 description = "A small MCP stdio server that starts another program only while a tool call runs"
 license-file = "LICENSE.md"

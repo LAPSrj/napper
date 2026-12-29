@@ -807,6 +807,15 @@ fn the_first_command_that_exists_runs() {
 }
 
 #[test]
+fn a_starter_can_pass_on_the_client_id() {
+    let file = manifest_file(json!([{ "command": fake(), "args": ["call"] }]), json!({}));
+    let mut c = Client::with_args(&[Path::new("--client-pid"), Path::new("4321"), &file]);
+    assert_eq!(c.call("echo", json!({}))["structuredContent"]["client"], "4321");
+    let mut wrong = Client::with_args(&[Path::new("--client-pid"), &file]);
+    assert_eq!(wrong.wait_for_exit().code(), Some(2));
+}
+
+#[test]
 fn a_missing_program_is_reported_in_the_result() {
     let mut c = Client::with_args(&[&manifest_file(json!([{ "command": "nope-a" }, { "command": "nope-b" }]), json!({}))]);
     let r = c.call("echo", json!({}));
